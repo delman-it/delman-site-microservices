@@ -11,7 +11,7 @@ A Node.js Express microservice for image conversion and audio processing, design
 - **Audio Processing**
   - Extract audio waveform peaks for visualization
 - **Odesli (Songlink)**
-  - Query Odesli API with a Spotify or other music link; returns universal links response (no API key required for Odesli)
+  - Look up a Spotify or other music link on its public song.link page; returns release info and platform links (no Odesli API key needed)
 - **Security**
   - API key authentication (timing-safe comparison)
   - CORS validation with explicit origin whitelist
@@ -237,14 +237,16 @@ curl -X POST "http://localhost:8080/v1/audio/peaks?samples=500" \
 
 #### `GET /v1/odesli`
 
-Query the [Odesli (Songlink) API](https://linktree.notion.site/API-d0ebe08a5e304a55928405eb682f6741) with a music URL (e.g. Spotify track/album/artist) and return the universal links response (links to the same content on multiple platforms). Odesli does not issue API keys; the API is called without authentication.
+Look up a music URL (e.g. Spotify track/album) on its public [song.link](https://song.link) page and return the release info and platform links that the page embeds. The keyless Odesli API was [retired on 31 July 2026](https://linktr.ee/help/articles/15201827-sunsetting-the-songlink-odesli-public-api). The page format is not a documented API, so a song.link redesign can break this endpoint; it then returns `ODESLI_PAGE_UNREADABLE`. Platforms without a match are left out.
+
+song.link no longer matches Apple Music or YouTube, so those links come from Apple's iTunes Search API (no key) and the YouTube Data API (`YOUTUBE_API_KEY`, 100 searches a day by default). A link is added only when title, artists and length match, or an album's UPC or track count does. `linkLookups` reports `found`, `no-match`, `failed` or `not-configured` for each.
 
 **Query Parameters:**
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
-| url | string | Yes | Full music URL (Spotify, Apple Music, Deezer, Tidal, YouTube, SoundCloud, Amazon Music, or song.link/odesli.co) |
+| url | string | Yes | Full music URL (Spotify, Apple Music, Deezer, Tidal, YouTube, SoundCloud, Amazon Music, song.link or album.link) |
 
-**Response:** JSON from Odesli (e.g. `entityByUniqueId`, `linksByPlatform`, `pageUrl`).
+**Response:** JSON with `entityUniqueId`, `entitiesByUniqueId`, `linksByPlatform`, `pageUrl` and `linkLookups`.
 
 **Example:**
 ```bash
@@ -254,9 +256,11 @@ curl -s "http://localhost:8080/v1/odesli?url=https://open.spotify.com/track/1GZH
 
 | Status Code | Meaning |
 |-------------|---------|
-| 200 | Odesli response returned |
+| 200 | Release info and links returned |
 | 400 | Missing or invalid `url` (not a supported music link) |
-| 502 | Odesli API error or unreachable |
+| 404 | No match on song.link (`ODESLI_NOT_FOUND`) |
+| 429 | song.link rate limit reached (`ODESLI_RATE_LIMITED`) |
+| 502 | song.link failed (`ODESLI_UPSTREAM_ERROR`), is unreachable (`ODESLI_UNREACHABLE`) or its page could not be read (`ODESLI_PAGE_UNREADABLE`) |
 
 ## Environment Variables
 
@@ -270,8 +274,8 @@ curl -s "http://localhost:8080/v1/odesli?url=https://open.spotify.com/track/1GZH
 | MEDIA_RATE_LIMIT_MAX_REQUESTS | No | 30 | Max requests per window for media endpoints |
 | AUDIOWAVEFORM_TIMEOUT_MS | No | 15000 | Timeout for audiowaveform in ms |
 | AUDIO_DURATION_TIMEOUT_MS | No | 5000 | Timeout for ffprobe duration lookup in ms |
+| YOUTUBE_API_KEY | No | - | YouTube Data API v3 key; without it `/v1/odesli` returns no YouTube link |
 | LOG_LEVEL | No | info | Logging level: `fatal`, `error`, `warn`, `info`, `debug`, `trace`, `silent` |
-| ODESLI_API_BASE_URL | No | https://api.song.link | Odesli API base URL (used without API key) |
 
 In production, the service refuses to start if `CORS_ALLOWED_ORIGINS` is empty.
 
@@ -313,7 +317,7 @@ Production runs on GCP project **`delman-site`** (`579865585076`), region **`eur
 - Permissions on `delman-site` for Cloud Build and Cloud Run
 - Local env files:
   - Copy `.env.example` → `.env`
-  - Add secrets to `.env` or `.secrets.env` (`SERVICE_API_KEY`, `CORS_ALLOWED_ORIGINS`)
+  - Add secrets to `.env` or `.secrets.env` (`SERVICE_API_KEY`, `CORS_ALLOWED_ORIGINS`, and optionally `YOUTUBE_API_KEY`)
   - **Local files are the source of truth.** Deploy fails if a variable exists on Cloud Run but is missing locally, or if Cloud Run has extra undeclared variables.
 
 ### Local CI (`npm run verify`)
