@@ -11,7 +11,7 @@ A Node.js Express microservice for image conversion and audio processing, design
 - **Audio Processing**
   - Extract audio waveform peaks for visualization
 - **Odesli (Songlink)**
-  - Query Odesli API with a Spotify or other music link; returns universal links response (no API key required for Odesli)
+  - Query Odesli API with a Spotify or other music link; returns universal links response (requires an allowlisted `ODESLI_API_KEY`)
 - **Security**
   - API key authentication (timing-safe comparison)
   - CORS validation with explicit origin whitelist
@@ -237,7 +237,7 @@ curl -X POST "http://localhost:8080/v1/audio/peaks?samples=500" \
 
 #### `GET /v1/odesli`
 
-Query the [Odesli (Songlink) API](https://linktree.notion.site/API-d0ebe08a5e304a55928405eb682f6741) with a music URL (e.g. Spotify track/album/artist) and return the universal links response (links to the same content on multiple platforms). Odesli does not issue API keys; the API is called without authentication.
+Query the [Odesli (Songlink) API](https://linktree.notion.site/API-d0ebe08a5e304a55928405eb682f6741) with a music URL (e.g. Spotify track/album/artist) and return the universal links response (links to the same content on multiple platforms). Odesli [retired keyless access on 31 July 2026](https://linktr.ee/help/articles/15201827-sunsetting-the-songlink-odesli-public-api): request an allowlisted key through that page and set it as `ODESLI_API_KEY`.
 
 **Query Parameters:**
 | Parameter | Type | Required | Description |
@@ -256,7 +256,9 @@ curl -s "http://localhost:8080/v1/odesli?url=https://open.spotify.com/track/1GZH
 |-------------|---------|
 | 200 | Odesli response returned |
 | 400 | Missing or invalid `url` (not a supported music link) |
-| 502 | Odesli API error or unreachable |
+| 429 | Odesli rate limit reached (`ODESLI_RATE_LIMITED`) |
+| 502 | Odesli rejected the key (`ODESLI_ACCESS_REJECTED`), returned an error (`ODESLI_UPSTREAM_ERROR`) or is unreachable (`ODESLI_UNREACHABLE`) |
+| 503 | `ODESLI_API_KEY` is not configured (`ODESLI_KEY_MISSING`) |
 
 ## Environment Variables
 
@@ -271,7 +273,8 @@ curl -s "http://localhost:8080/v1/odesli?url=https://open.spotify.com/track/1GZH
 | AUDIOWAVEFORM_TIMEOUT_MS | No | 15000 | Timeout for audiowaveform in ms |
 | AUDIO_DURATION_TIMEOUT_MS | No | 5000 | Timeout for ffprobe duration lookup in ms |
 | LOG_LEVEL | No | info | Logging level: `fatal`, `error`, `warn`, `info`, `debug`, `trace`, `silent` |
-| ODESLI_API_BASE_URL | No | https://api.song.link | Odesli API base URL (used without API key) |
+| ODESLI_API_BASE_URL | No | https://api.song.link | Odesli API base URL |
+| ODESLI_API_KEY | For `/odesli` | - | Allowlisted Odesli API key; `/v1/odesli` returns 503 without it |
 
 In production, the service refuses to start if `CORS_ALLOWED_ORIGINS` is empty.
 
@@ -313,7 +316,7 @@ Production runs on GCP project **`delman-site`** (`579865585076`), region **`eur
 - Permissions on `delman-site` for Cloud Build and Cloud Run
 - Local env files:
   - Copy `.env.example` → `.env`
-  - Add secrets to `.env` or `.secrets.env` (`SERVICE_API_KEY`, `CORS_ALLOWED_ORIGINS`)
+  - Add secrets to `.env` or `.secrets.env` (`SERVICE_API_KEY`, `CORS_ALLOWED_ORIGINS`, and `ODESLI_API_KEY` once issued)
   - **Local files are the source of truth.** Deploy fails if a variable exists on Cloud Run but is missing locally, or if Cloud Run has extra undeclared variables.
 
 ### Local CI (`npm run verify`)
