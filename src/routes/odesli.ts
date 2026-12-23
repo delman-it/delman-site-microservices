@@ -1,4 +1,5 @@
 import { Router, Request, Response } from 'express';
+import { addMissingLinks } from '../utils/extraLinks';
 import logger from '../utils/logger';
 import { parseSongLinkPage } from '../utils/songLinkPage';
 
@@ -48,7 +49,7 @@ function isValidMusicLink(url: string): boolean {
  * /v1/odesli:
  *   get:
  *     summary: Get Odesli links for a music URL
- *     description: Reads the public song.link page for a Spotify or other streaming link and returns its title, artist, artwork, release date and platform links. No Odesli API key is needed.
+ *     description: Reads the public song.link page for a Spotify or other streaming link and returns its title, artist, artwork, release date and platform links. Apple Music and YouTube links, which song.link leaves out, come from their own search APIs; linkLookups reports the result of each.
  *     tags:
  *       - Odesli
  *     security:
@@ -68,7 +69,7 @@ function isValidMusicLink(url: string): boolean {
  *           application/json:
  *             schema:
  *               type: object
- *               description: entityUniqueId, entitiesByUniqueId, linksByPlatform and pageUrl
+ *               description: entityUniqueId, entitiesByUniqueId, linksByPlatform, pageUrl and linkLookups (found, no-match, failed or not-configured per platform)
  *       400:
  *         description: Missing or invalid url parameter
  *       401:
@@ -123,8 +124,8 @@ router.get('/odesli', async (req: Request, res: Response): Promise<void> => {
       return;
     }
 
-    const links = parseSongLinkPage(await response.text());
-    if (!links) {
+    const page = parseSongLinkPage(await response.text());
+    if (!page) {
       logger.error({ url: pageUrl }, 'song.link page could not be read');
       res.status(502).json({
         error: 'song.link page could not be read',
@@ -133,7 +134,7 @@ router.get('/odesli', async (req: Request, res: Response): Promise<void> => {
       return;
     }
 
-    res.json(links);
+    res.json(await addMissingLinks(page.links, page.release));
   } catch (err) {
     logger.error({ err, url: pageUrl }, 'song.link request failed');
     res.status(502).json({ error: 'song.link unreachable', code: 'ODESLI_UNREACHABLE' });

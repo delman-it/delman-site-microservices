@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import request from 'supertest';
+import { env } from '../../src/config/env';
 import { app } from '../../src/index';
 
 const TRACK = 'https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT';
@@ -12,6 +13,7 @@ const PAGE_DATA = {
     title: 'Never Gonna Give You Up',
     artistName: 'Rick Astley',
     type: 'song',
+    duration: 213573,
     thumbnailUrl: 'https://i.scdn.co/image/ab67616d0000b273baf89eb11ec7c657805d2da0',
     releaseDate: { year: 1987, month: 10, day: 12, hour: 0, minute: 0 },
   },
@@ -39,12 +41,24 @@ function lookup(url = TRACK) {
   return request(app).get('/v1/odesli').query({ url }).set('X-Api-Key', 'test-api-key');
 }
 
-function mockPage(html: string, { status = 200, url = PAGE_DATA.pageUrl } = {}) {
-  const fetchMock = vi.fn().mockResolvedValue({
-    ok: status >= 200 && status < 300,
-    status,
-    url,
-    text: () => Promise.resolve(html),
+const json = (body: unknown) => ({ ok: true, status: 200, json: () => Promise.resolve(body) });
+
+type MockOptions = {
+  status?: number;
+  url?: string;
+  itunes?: unknown;
+  youtubeSearch?: unknown;
+  youtubeVideos?: unknown;
+};
+
+function mockPage(html: string, options: MockOptions = {}) {
+  const { status = 200, url = PAGE_DATA.pageUrl } = options;
+  const fetchMock = vi.fn(async (input: string | URL) => {
+    const target = new URL(String(input));
+    if (target.hostname === 'itunes.apple.com') return json(options.itunes ?? { results: [] });
+    if (target.pathname === '/youtube/v3/search') return json(options.youtubeSearch);
+    if (target.pathname === '/youtube/v3/videos') return json(options.youtubeVideos);
+    return { ok: status >= 200 && status < 300, status, url, text: async () => html };
   });
   vi.stubGlobal('fetch', fetchMock);
   return fetchMock;
@@ -52,6 +66,7 @@ function mockPage(html: string, { status = 200, url = PAGE_DATA.pageUrl } = {}) 
 
 describe('GET /v1/odesli', () => {
   afterEach(() => {
+    env.YOUTUBE_API_KEY = undefined;
     vi.unstubAllGlobals();
   });
 
@@ -79,6 +94,7 @@ describe('GET /v1/odesli', () => {
           entityUniqueId: 'deezer|song|781592622',
         },
       },
+      linkLookups: { appleMusic: 'no-match', youtube: 'not-configured' },
     });
   });
 
@@ -116,6 +132,68 @@ describe('GET /v1/odesli', () => {
     const response = await lookup('https://song.link.example.com/s/1');
     expect(response.status).toBe(400);
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('adds the closest Apple Music recording and the YouTube Topic video', async () => {
+    env.YOUTUBE_API_KEY = 'yt-secret';
+    const song = (trackName: string, trackTimeMillis: number, id: number) => ({
+      trackName,
+      trackTimeMillis,
+      artistName: 'Rick Astley',
+      trackViewUrl: `https://music.apple.com/it/album/x/${id}?i=${id}&uo=4`,
+    });
+    const video = (id: string, channelTitle: string) => ({
+      id,
+      snippet: { title: 'Never Gonna Give You Up', channelTitle },
+      contentDetails: { duration: 'PT3M34S' },
+    });
+    const fetchMock = mockPage(page({ pageData: PAGE_DATA }), {
+      itunes: {
+        results: [
+          song('Never Gonna Give You Up', 214720, 1),
+          song('Never Gonna Give You Up (2022 Remaster)', 213560, 2),
+          song('Never Gonna Give You Up (Pianoforte)', 213573, 3),
+        ],
+      },
+      youtubeSearch: { items: [{ id: { videoId: 'official' } }, { id: { videoId: 'topic' } }] },
+      youtubeVideos: {
+        items: [video('official', 'Rick Astley'), video('topic', 'Rick Astley - Topic')],
+      },
+    });
+    const { body } = await lookup();
+    expect(body.linksByPlatform.appleMusic.url).toBe('https://geo.music.apple.com/it/album/x/2?i=2');
+    expect(body.linksByPlatform.youtube.url).toBe('https://www.youtube.com/watch?v=topic');
+    expect(body.linkLookups).toEqual({ appleMusic: 'found', youtube: 'found' });
+    expect(fetchMock.mock.calls.map(([url]) => String(url)).join()).not.toContain('yt-secret');
+  });
+
+  it('finds an Apple Music album by UPC and skips YouTube', async () => {
+    const entityData = {
+      title: 'Discovery',
+      artistName: 'Daft Punk',
+      type: 'album',
+      upc: '724384960650',
+    };
+    const fetchMock = mockPage(page({ pageData: { ...PAGE_DATA, entityData } }), {
+      itunes: {
+        results: [
+          { collectionViewUrl: 'https://music.apple.com/it/album/discovery/697194953?uo=4' },
+        ],
+      },
+    });
+    const { body } = await lookup();
+    expect(body.linksByPlatform.appleMusic.url).toBe(
+      'https://geo.music.apple.com/it/album/discovery/697194953'
+    );
+    expect(body.linkLookups).toEqual({ appleMusic: 'found' });
+    expect(String(fetchMock.mock.calls[1][0])).toContain('upc=724384960650');
+  });
+
+  it('still returns the release and reports the failure when a search fails', async () => {
+    mockPage(page({ pageData: PAGE_DATA }), { itunes: { error: 'changed' } });
+    const response = await lookup();
+    expect(response.status).toBe(200);
+    expect(response.body.linkLookups.appleMusic).toBe('failed');
   });
 
   it('returns 404 when song.link redirects to its not-found page', async () => {

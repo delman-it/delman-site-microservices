@@ -20,6 +20,9 @@ const envSchema = z.object({
   AUDIOWAVEFORM_PIXELS_PER_SECOND: z.coerce.number().int().positive().default(10),
   AUDIOWAVEFORM_BITS: z.coerce.number().int().min(8).max(16).default(8),
 
+  // YouTube Data API key for link lookups (YouTube is skipped when unset)
+  YOUTUBE_API_KEY: z.string().trim().min(1).optional(),
+
   // Logging
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
 });

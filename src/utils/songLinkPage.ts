@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { Track } from './trackMatch';
 
 const PAGE_DATA_PATTERN = /<script id="__NEXT_DATA__"[^>]*>([\s\S]*?)<\/script>/;
 
@@ -12,6 +13,9 @@ const pageSchema = z.object({
           title: z.string().min(1),
           artistName: z.string().min(1),
           type: z.string().nullish(),
+          duration: z.number().nullish(),
+          numTracks: z.number().nullish(),
+          upc: z.string().nullish(),
           thumbnailUrl: z.string().nullish(),
           // `month` is zero-based, as in JavaScript dates.
           releaseDate: z
@@ -52,11 +56,14 @@ export type OdesliLinks = {
   linksByPlatform: Record<string, { url: string; entityUniqueId?: string }>;
 };
 
+/** What identifies the release when searching other services. */
+export type Release = Track & { type?: string; numTracks?: number; upc?: string };
+
 /**
  * Read the release data that a song.link or album.link page embeds for its own rendering.
  * Returns null when the page does not have the expected structure.
  */
-export function parseSongLinkPage(html: string): OdesliLinks | null {
+export function parseSongLinkPage(html: string): { links: OdesliLinks; release: Release } | null {
   const json = PAGE_DATA_PATTERN.exec(html)?.[1];
   if (!json) return null;
 
@@ -80,7 +87,7 @@ export function parseSongLinkPage(html: string): OdesliLinks | null {
     }
   }
 
-  return {
+  const links: OdesliLinks = {
     entityUniqueId,
     pageUrl: pageUrl ?? undefined,
     entitiesByUniqueId: {
@@ -97,4 +104,13 @@ export function parseSongLinkPage(html: string): OdesliLinks | null {
     },
     linksByPlatform,
   };
+  const release: Release = {
+    title,
+    artistName,
+    type: type ?? undefined,
+    durationMs: entityData.duration ?? undefined,
+    numTracks: entityData.numTracks ?? undefined,
+    upc: entityData.upc ?? undefined,
+  };
+  return { links, release };
 }

@@ -239,12 +239,14 @@ curl -X POST "http://localhost:8080/v1/audio/peaks?samples=500" \
 
 Look up a music URL (e.g. Spotify track/album) on its public [song.link](https://song.link) page and return the release info and platform links that the page embeds. The keyless Odesli API was [retired on 31 July 2026](https://linktr.ee/help/articles/15201827-sunsetting-the-songlink-odesli-public-api). The page format is not a documented API, so a song.link redesign can break this endpoint; it then returns `ODESLI_PAGE_UNREADABLE`. Platforms without a match are left out.
 
+song.link no longer matches Apple Music or YouTube, so those links come from Apple's iTunes Search API (no key) and the YouTube Data API (`YOUTUBE_API_KEY`, 100 searches a day by default). A link is added only when title, artists and length match, or an album's UPC or track count does. `linkLookups` reports `found`, `no-match`, `failed` or `not-configured` for each.
+
 **Query Parameters:**
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
 | url | string | Yes | Full music URL (Spotify, Apple Music, Deezer, Tidal, YouTube, SoundCloud, Amazon Music, song.link or album.link) |
 
-**Response:** JSON with `entityUniqueId`, `entitiesByUniqueId`, `linksByPlatform` and `pageUrl`.
+**Response:** JSON with `entityUniqueId`, `entitiesByUniqueId`, `linksByPlatform`, `pageUrl` and `linkLookups`.
 
 **Example:**
 ```bash
@@ -272,6 +274,7 @@ curl -s "http://localhost:8080/v1/odesli?url=https://open.spotify.com/track/1GZH
 | MEDIA_RATE_LIMIT_MAX_REQUESTS | No | 30 | Max requests per window for media endpoints |
 | AUDIOWAVEFORM_TIMEOUT_MS | No | 15000 | Timeout for audiowaveform in ms |
 | AUDIO_DURATION_TIMEOUT_MS | No | 5000 | Timeout for ffprobe duration lookup in ms |
+| YOUTUBE_API_KEY | No | - | YouTube Data API v3 key; without it `/v1/odesli` returns no YouTube link |
 | LOG_LEVEL | No | info | Logging level: `fatal`, `error`, `warn`, `info`, `debug`, `trace`, `silent` |
 
 In production, the service refuses to start if `CORS_ALLOWED_ORIGINS` is empty.
@@ -314,7 +317,7 @@ Production runs on GCP project **`delman-site`** (`579865585076`), region **`eur
 - Permissions on `delman-site` for Cloud Build and Cloud Run
 - Local env files:
   - Copy `.env.example` → `.env`
-  - Add secrets to `.env` or `.secrets.env` (`SERVICE_API_KEY`, `CORS_ALLOWED_ORIGINS`)
+  - Add secrets to `.env` or `.secrets.env` (`SERVICE_API_KEY`, `CORS_ALLOWED_ORIGINS`, and optionally `YOUTUBE_API_KEY`)
   - **Local files are the source of truth.** Deploy fails if a variable exists on Cloud Run but is missing locally, or if Cloud Run has extra undeclared variables.
 
 ### Local CI (`npm run verify`)
