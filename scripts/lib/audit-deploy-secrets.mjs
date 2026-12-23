@@ -1,14 +1,11 @@
 /**
  * Compare local deploy env contract against Cloud Run runtime env.
  * Local files are the source of truth; remote-only values are errors.
- * Optional keys may be missing on both sides, which is only a warning.
  */
-export function auditDeploySecrets(localEnv, remoteEnv, requiredKeys, optionalKeys = []) {
+export function auditDeploySecrets(localEnv, remoteEnv, requiredKeys) {
   const issues = [];
 
-  const contractKeys = [...requiredKeys, ...optionalKeys];
-
-  for (const key of contractKeys) {
+  for (const key of requiredKeys) {
     const local = (localEnv[key] ?? '').trim();
     const remote = (remoteEnv[key] ?? '').trim();
 
@@ -25,7 +22,7 @@ export function auditDeploySecrets(localEnv, remoteEnv, requiredKeys, optionalKe
 
     if (!local && !remote) {
       issues.push({
-        severity: optionalKeys.includes(key) ? 'warn' : 'error',
+        severity: 'error',
         key,
         message: `${key} is missing locally and on Cloud Run.`,
       });
@@ -42,7 +39,7 @@ export function auditDeploySecrets(localEnv, remoteEnv, requiredKeys, optionalKe
   }
 
   for (const key of Object.keys(remoteEnv)) {
-    if (contractKeys.includes(key)) continue;
+    if (requiredKeys.includes(key)) continue;
     issues.push({
       severity: 'error',
       key,

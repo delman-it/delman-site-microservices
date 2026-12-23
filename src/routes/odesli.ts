@@ -1,35 +1,20 @@
 import { Router, Request, Response } from 'express';
-import { env } from '../config/env';
 import logger from '../utils/logger';
+import { parseSongLinkPage } from '../utils/songLinkPage';
 
 const router = Router();
 
-// Keyless access was retired on 2026-07-31; an allowlisted API key is required:
-// https://linktr.ee/help/articles/15201827-sunsetting-the-songlink-odesli-public-api
-const ODESLI_LINKS_PATH = '/v1-alpha.1/links';
+// The keyless Odesli API was retired on 2026-07-31. Its landing pages need no key and embed the
+// same release data: https://linktr.ee/help/articles/15201827-sunsetting-the-songlink-odesli-public-api
+const SONG_LINK_ORIGIN = 'https://song.link';
+const LANDING_PAGE_HOSTS = new Set(['song.link', 'album.link']);
+const REQUEST_TIMEOUT_MS = 30000;
 
-const ACCESS_REJECTED_STATUSES = new Set([401, 403, 410]);
-
-/** Upstream error code (e.g. PUBLIC_API_ACCESS_DEPRECATED), if it is a plain identifier. */
-function readUpstreamCode(body: unknown): string | undefined {
-  if (typeof body !== 'object' || body === null || !('code' in body)) return undefined;
-  const { code } = body;
-  return typeof code === 'string' && /^[A-Z0-9_]{1,64}$/.test(code) ? code : undefined;
-}
-
-/** Map an upstream failure to our response, so callers never mistake it for our own auth failing. */
-function classifyUpstreamError(status: number): { status: number; code: string; error: string } {
-  if (ACCESS_REJECTED_STATUSES.has(status)) {
-    return { status: 502, code: 'ODESLI_ACCESS_REJECTED', error: 'Odesli rejected the API key' };
-  }
-  if (status === 429) {
-    return { status: 429, code: 'ODESLI_RATE_LIMITED', error: 'Odesli rate limit reached' };
-  }
-  return {
-    status: status >= 500 ? 502 : status,
-    code: 'ODESLI_UPSTREAM_ERROR',
-    error: 'Odesli API request failed',
-  };
+function buildLandingPageUrl(url: string): string {
+  const parsed = new URL(url);
+  parsed.hash = '';
+  if (LANDING_PAGE_HOSTS.has(parsed.hostname)) return `https://${parsed.hostname}${parsed.pathname}`;
+  return `${SONG_LINK_ORIGIN}/${parsed.href}`;
 }
 
 /**
@@ -51,8 +36,7 @@ function isValidMusicLink(url: string): boolean {
       host.includes('soundcloud.com') ||
       host.includes('amazon.com') ||
       host.includes('music.amazon') ||
-      host.includes('song.link') ||
-      host.includes('odesli.co')
+      LANDING_PAGE_HOSTS.has(host)
     );
   } catch {
     return false;
@@ -64,7 +48,7 @@ function isValidMusicLink(url: string): boolean {
  * /v1/odesli:
  *   get:
  *     summary: Get Odesli links for a music URL
- *     description: Queries the Odesli (Songlink) API with a Spotify or other streaming link and returns the universal links response. Requires ODESLI_API_KEY, an allowlisted key issued by Odesli.
+ *     description: Reads the public song.link page for a Spotify or other streaming link and returns its title, artist, artwork, release date and platform links. No Odesli API key is needed.
  *     tags:
  *       - Odesli
  *     security:
@@ -79,22 +63,22 @@ function isValidMusicLink(url: string): boolean {
  *           example: "https://open.spotify.com/track/1GZH9Sv6zCIse2GKihRHKy"
  *     responses:
  *       200:
- *         description: Odesli API response with platform links and entity info
+ *         description: Release info and platform links
  *         content:
  *           application/json:
  *             schema:
  *               type: object
- *               description: Raw response from Odesli API (entityByUniqueId, linksByPlatform, etc.)
+ *               description: entityUniqueId, entitiesByUniqueId, linksByPlatform and pageUrl
  *       400:
  *         description: Missing or invalid url parameter
  *       401:
  *         description: Unauthorized
+ *       404:
+ *         description: song.link has no match (code ODESLI_NOT_FOUND)
  *       429:
- *         description: Odesli rate limit reached (code ODESLI_RATE_LIMITED)
+ *         description: song.link is rate limiting requests (code ODESLI_RATE_LIMITED)
  *       502:
- *         description: Odesli rejected the API key (code ODESLI_ACCESS_REJECTED), returned an error, or is unreachable
- *       503:
- *         description: ODESLI_API_KEY is not configured (code ODESLI_KEY_MISSING)
+ *         description: song.link failed (ODESLI_UPSTREAM_ERROR), is unreachable (ODESLI_UNREACHABLE), or its page could not be read (ODESLI_PAGE_UNREADABLE)
  */
 router.get('/odesli', async (req: Request, res: Response): Promise<void> => {
   const rawUrl = req.query.url;
@@ -110,56 +94,49 @@ router.get('/odesli', async (req: Request, res: Response): Promise<void> => {
   if (!isValidMusicLink(url)) {
     res.status(400).json({
       error: 'Invalid music link',
-      details: 'The url must be a supported streaming link (e.g. Spotify, Apple Music, Deezer, Tidal, YouTube, SoundCloud, Amazon Music, or song.link/odesli.co).',
+      details: 'The url must be a supported streaming link (e.g. Spotify, Apple Music, Deezer, Tidal, YouTube, SoundCloud, Amazon Music, song.link or album.link).',
     });
     return;
   }
 
-  if (!env.ODESLI_API_KEY) {
-    logger.error('ODESLI_API_KEY is not configured');
-    res.status(503).json({
-      error: 'Odesli API key is not configured',
-      code: 'ODESLI_KEY_MISSING',
-    });
-    return;
-  }
-
-  // The key travels in the query string, so the full upstream URL must never be logged.
-  const odesliUrl = new URL(`${env.ODESLI_API_BASE_URL.replace(/\/$/, '')}${ODESLI_LINKS_PATH}`);
-  odesliUrl.searchParams.set('url', url);
-  odesliUrl.searchParams.set('key', env.ODESLI_API_KEY);
+  const pageUrl = buildLandingPageUrl(url);
 
   try {
-    const response = await fetch(odesliUrl, {
-      method: 'GET',
-      headers: { Accept: 'application/json' },
+    const response = await fetch(pageUrl, {
+      headers: { Accept: 'text/html' },
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
 
-    const data: unknown = await response.json().catch(() => ({}));
+    if (response.status === 404 || new URL(response.url).pathname === '/not-found') {
+      res.status(404).json({ error: 'No match on song.link', code: 'ODESLI_NOT_FOUND' });
+      return;
+    }
 
     if (!response.ok) {
-      const failure = classifyUpstreamError(response.status);
-      const upstreamCode = readUpstreamCode(data);
-      logger.warn(
-        { status: response.status, url, code: failure.code, upstreamCode },
-        'Odesli API error'
-      );
-      res.status(failure.status).json({
-        error: failure.error,
-        code: failure.code,
+      logger.warn({ status: response.status, url: pageUrl }, 'song.link error');
+      const rateLimited = response.status === 429;
+      res.status(rateLimited ? 429 : 502).json({
+        error: rateLimited ? 'song.link rate limit reached' : 'song.link request failed',
+        code: rateLimited ? 'ODESLI_RATE_LIMITED' : 'ODESLI_UPSTREAM_ERROR',
         status: response.status,
-        details: { statusCode: response.status, code: upstreamCode },
       });
       return;
     }
 
-    res.json(data);
+    const links = parseSongLinkPage(await response.text());
+    if (!links) {
+      logger.error({ url: pageUrl }, 'song.link page could not be read');
+      res.status(502).json({
+        error: 'song.link page could not be read',
+        code: 'ODESLI_PAGE_UNREADABLE',
+      });
+      return;
+    }
+
+    res.json(links);
   } catch (err) {
-    logger.error(
-      { error: err instanceof Error ? err.name : 'Unknown error', url },
-      'Odesli API request failed'
-    );
-    res.status(502).json({ error: 'Odesli API unreachable', code: 'ODESLI_UNREACHABLE' });
+    logger.error({ err, url: pageUrl }, 'song.link request failed');
+    res.status(502).json({ error: 'song.link unreachable', code: 'ODESLI_UNREACHABLE' });
   }
 });
 

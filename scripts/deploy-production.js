@@ -31,7 +31,6 @@ async function main() {
   const imageName = config.imageName;
   const imageUri = `${region}-docker.pkg.dev/${projectId}/${repository}/${imageName}`;
   const deployEnvVars = Array.isArray(config.deployEnvVars) ? config.deployEnvVars : [];
-  const optionalDeployEnvVars = Array.isArray(config.optionalDeployEnvVars) ? config.optionalDeployEnvVars : [];
 
   function step(title) {
     console.log(`\n=== ${title} ===`);
@@ -69,9 +68,8 @@ async function main() {
   }
 
   function pickDeployEnv(localEnv) {
-    const presentOptional = optionalDeployEnvVars.filter((key) => (localEnv[key] ?? '').trim());
     return Object.fromEntries(
-      [...deployEnvVars, ...presentOptional].map((key) => [key, localEnv[key].trim()]),
+      deployEnvVars.map((key) => [key, localEnv[key].trim()]),
     );
   }
 
@@ -128,7 +126,7 @@ async function main() {
   step('4) Upload new/changed secrets');
   const localDeployEnv = readLocalDeployEnv();
   const cloudRunEnv = loadCloudRunEnv();
-  const secretIssues = auditDeploySecrets(localDeployEnv, cloudRunEnv, deployEnvVars, optionalDeployEnvVars);
+  const secretIssues = auditDeploySecrets(localDeployEnv, cloudRunEnv, deployEnvVars);
 
   if (secretIssues.length > 0) {
     printDeploySecretIssues(secretIssues);
@@ -175,7 +173,7 @@ async function main() {
   const envYamlPath = path.join(process.cwd(), '.deploy-env.yaml');
   fs.writeFileSync(
     envYamlPath,
-    `${Object.entries(resolvedDeployEnv).map(([key, value]) => `${key}: ${value}`).join('\n')}\n`,
+    `${deployEnvVars.map((key) => `${key}: ${resolvedDeployEnv[key]}`).join('\n')}\n`,
   );
 
   try {

@@ -15,6 +15,7 @@ const nodeGlobals = {
   clearTimeout: 'readonly',
   fetch: 'readonly',
   URL: 'readonly',
+  AbortSignal: 'readonly',
   NodeJS: 'readonly',
 };
 
